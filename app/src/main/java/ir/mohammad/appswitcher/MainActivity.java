@@ -1,6 +1,7 @@
 package ir.mohammad.appswitcher;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -9,9 +10,13 @@ import android.content.pm.ResolveInfo;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -27,14 +32,15 @@ import java.util.Set;
 
 public class MainActivity extends Activity {
     private static final String KEY_VER = "v";
-    private static final String CHROME = "com.android.chrome";
-    private static final String[] FIREFOX = {
-            "org.mozilla.firefox", "org.mozilla.firefox_beta",
-            "org.mozilla.fenix", "org.mozilla.fennec_aurora"};
+    private static final String[] CHROME = {
+            "com.android.chrome", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary"};
     private static final String ADOBE_READER = "com.adobe.reader";
 
     private SharedPreferences sp;
-    private TextView examName, ansName;
+    private TextView examName, ansName, usageInfo;
+    private Button usageBtn;
+    private EditText urlEdit;
+    private boolean urlDirty = false;
 
     /** یک برنامه‌ی قابل‌اجرا روی دستگاه. */
     private static class Item {
@@ -58,6 +64,24 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // بعد از برگشتن از تنظیمات (اجازه‌ی دسترسی به مصرف برنامه‌ها) وضعیت به‌روز شود
+        updateUsageUi();
+        refresh();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        // لینک شورتکات عوض شده؛ دکمه‌ی نوتیفیکیشن با لینک جدید ساخته شود
+        if (urlDirty) {
+            urlDirty = false;
+            refresh();
+        }
+    }
+
+    @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         super.onRequestPermissionsResult(code, perms, res);
         refresh();
@@ -65,27 +89,25 @@ public class MainActivity extends Activity {
 
     // ---------- پیش‌فرض‌ها ----------
 
-    /** بوک‌یار = فایرفاکس، ادوبی = Adobe Acrobat؛ هر دو بعداً قابل تغییرند. */
+    /** بوک‌یار = کروم، ادوبی = Adobe Acrobat؛ هر دو بعداً قابل تغییرند. */
     private void setupDefaults() {
         String exam = sp.getString(SwitcherService.KEY_EXAM, null);
-        // نسخه‌ی ۱ خودکار Chrome گذاشته بود؛ اگر فایرفاکس هست، جایگزین شود
-        if (sp.getInt(KEY_VER, 1) < 2 && CHROME.equals(exam) && findFirefox() != null) {
-            exam = null;
-        }
-        if (exam == null) {
-            String d = findFirefox();
-            if (d == null && installed(CHROME)) d = CHROME;
+        // نسخه‌های قبلی فایرفاکس را پیش‌فرض می‌گذاشتند؛ حالا کروم جایگزین می‌شود
+        boolean oldFirefox = sp.getInt(KEY_VER, 1) < 3
+                && exam != null && exam.startsWith("org.mozilla.");
+        if (exam == null || oldFirefox) {
+            String d = findChrome();
             if (d != null) sp.edit().putString(SwitcherService.KEY_EXAM, d).apply();
         }
         if (sp.getString(SwitcherService.KEY_ANS, null) == null) {
             String d = findAdobe();
             if (d != null) sp.edit().putString(SwitcherService.KEY_ANS, d).apply();
         }
-        sp.edit().putInt(KEY_VER, 2).apply();
+        sp.edit().putInt(KEY_VER, 3).apply();
     }
 
-    private String findFirefox() {
-        for (String p : FIREFOX) {
+    private String findChrome() {
+        for (String p : CHROME) {
             if (installed(p)) return p;
         }
         return null;
@@ -113,20 +135,103 @@ public class MainActivity extends Activity {
         root.setPadding(p, p, p, p);
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
 
-        root.addView(text("جابه‌جایی سریع بین بوک‌یار و ادوبی", 22, true));
-        root.addView(text("نوتیفیکیشن دائمی با دو دکمه‌ی «بوک‌یار» و «ادوبی» ساخته می‌شود. "
-                + "هر دکمه برنامه را همان‌طور که رها کرده بودی (همان صفحه) جلو می‌آورد.", 14, false));
+        root.addView(text("جابه‌جایی سریع بین بوک‌یار، ادوبی و برنامه‌های باز", 22, true));
+        root.addView(text("نوتیفیکیشن دائمی ساخته می‌شود تا بدون دکمه‌ی Recent بین برنامه‌ها جابه‌جا شوی. "
+                + "هر دکمه برنامه را همان‌طور که رها کرده بودی جلو می‌آورد.", 14, false));
 
-        root.addView(text("\nدکمه‌ی «بوک‌یار» (فایرفاکس)", 16, true));
+        // --- بوک‌یار (کروم) ---
+        root.addView(text("\nدکمه‌ی «بوک‌یار» (کروم)", 16, true));
         examName = text("", 15, false);
         root.addView(examName);
         root.addView(button("انتخاب برنامه‌ی بوک‌یار", v -> pick(SwitcherService.KEY_EXAM)));
+        root.addView(text("در حالت «شناسایی خودکار» لازم نیست چیزی انتخاب کنی؛ این بخش فقط وقتی "
+                + "استفاده می‌شود که برنامه‌ی آزمون هنوز شناسایی نشده باشد.", 12, false));
 
+        RadioGroup rgLink = new RadioGroup(this);
+        RadioButton rLink = new RadioButton(this);
+        rLink.setId(1003);
+        rLink.setText("باز کردن لینک بالا (فقط وقتی کروم بسته است یا می‌خواهی از صفحه‌ی اول شروع کنی)");
+        RadioButton rAsIs = new RadioButton(this);
+        rAsIs.setId(1004);
+        rAsIs.setText("برگشت به آخرین جایی که بودی (همان تب و همان صفحه‌ی آزمون) — پیشنهادی");
+        rgLink.addView(rLink);
+        rgLink.addView(rAsIs);
+        rgLink.check(sp.getBoolean(SwitcherService.KEY_LINK, false) ? 1003 : 1004);
+        rgLink.setOnCheckedChangeListener((g, id) -> {
+            sp.edit().putBoolean(SwitcherService.KEY_LINK, id == 1003).apply();
+            refresh();
+        });
+        root.addView(rgLink);
+
+        root.addView(text("لینک (برای حالت اول):", 13, false));
+        urlEdit = new EditText(this);
+        urlEdit.setSingleLine(true);
+        urlEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        urlEdit.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        urlEdit.setGravity(Gravity.START);
+        urlEdit.setText(sp.getString(SwitcherService.KEY_URL, SwitcherService.DEFAULT_URL));
+        urlEdit.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                sp.edit().putString(SwitcherService.KEY_URL, s.toString().trim()).apply();
+                urlDirty = true;
+            }
+        });
+        root.addView(urlEdit);
+
+        // --- ادوبی ---
         root.addView(text("\nدکمه‌ی «ادوبی»", 16, true));
         ansName = text("", 15, false);
         root.addView(ansName);
         root.addView(button("انتخاب برنامه‌ی ادوبی", v -> pick(SwitcherService.KEY_ANS)));
 
+        // --- نوع نوتیفیکیشن ---
+        root.addView(text("\nنوع نوتیفیکیشن", 16, true));
+        RadioGroup rgView = new RadioGroup(this);
+        RadioButton rAuto = new RadioButton(this);
+        rAuto.setId(1007);
+        rAuto.setText("شناسایی خودکار: دکمه‌ی بوک‌یار خودش برنامه‌ی آزمون را پیدا می‌کند "
+                + "(جدیدترین برنامه به‌جز این برنامه و ادوبی) — پیشنهادی");
+        RadioButton rTwo = new RadioButton(this);
+        rTwo.setId(1005);
+        rTwo.setText("دو دکمه‌ی ثابت: برنامه‌ی انتخابی بوک‌یار و ادوبی");
+        RadioButton rApps = new RadioButton(this);
+        rApps.setId(1006);
+        rApps.setText("برنامه‌های باز (به‌جز همین برنامه و ادوبی)");
+        rgView.addView(rAuto);
+        rgView.addView(rTwo);
+        rgView.addView(rApps);
+        String vm = SwitcherService.viewMode(this);
+        rgView.check("apps".equals(vm) ? 1006 : "two".equals(vm) ? 1005 : 1007);
+        rgView.setOnCheckedChangeListener((g, id) -> {
+            sp.edit().putString(SwitcherService.KEY_VIEW,
+                    id == 1006 ? "apps" : id == 1005 ? "two" : "auto").apply();
+            updateUsageUi();
+            refresh();
+        });
+        root.addView(rgView);
+
+        usageInfo = text("", 13, false);
+        root.addView(usageInfo);
+        usageBtn = button("دادن اجازه‌ی دسترسی به مصرف برنامه‌ها", v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+            } catch (Exception e) {
+                Toast.makeText(this, "این گزینه در این دستگاه نیست", Toast.LENGTH_SHORT).show();
+            }
+        });
+        root.addView(usageBtn);
+        updateUsageUi();
+
+        // --- نمایش آیکون ---
         root.addView(text("\nحالت نوتیفیکیشن", 16, true));
         RadioGroup rg = new RadioGroup(this);
         RadioButton rShow = new RadioButton(this);
@@ -167,12 +272,28 @@ public class MainActivity extends Activity {
             }));
         }
 
+        // --- بستن همه ---
+        root.addView(text("\nبستن برنامه‌ها", 16, true));
+        root.addView(button("بستن همه‌ی برنامه‌های باز", v -> confirmCloseAll()));
+
         root.addView(text("\nنکته: هر دو برنامه باید قبلاً یک بار باز شده باشند؛ "
-                + "برنامه‌ای که کاملاً بسته (swipe از Recent) شود، از صفحه‌ی اصلی خودش شروع می‌شود.", 13, false));
+                + "برنامه‌ای که کاملاً بسته شود، از صفحه‌ی اصلی خودش شروع می‌شود.", 13, false));
 
         ScrollView sv = new ScrollView(this);
         sv.addView(root);
         setContentView(sv);
+    }
+
+    private void updateUsageUi() {
+        if (usageInfo == null || usageBtn == null) return;
+        boolean apps = SwitcherService.usesUsage(this);
+        boolean ok = SwitcherService.hasUsageAccess(this);
+        usageInfo.setVisibility(apps ? View.VISIBLE : View.GONE);
+        usageBtn.setVisibility(apps && !ok ? View.VISIBLE : View.GONE);
+        usageInfo.setText(ok
+                ? "اجازه‌ی دسترسی داده شده ✓"
+                : "برای شناسایی برنامه‌های باز، باید «دسترسی به مصرف برنامه‌ها» را برای این برنامه روشن کنی: "
+                + "دکمه‌ی زیر را بزن، «جابه‌جایی سریع» را پیدا کن و اجازه بده. تا آن موقع همان دو دکمه نمایش داده می‌شود.");
     }
 
     private void refresh() {
@@ -188,6 +309,37 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "شروع سرویس ممکن نشد", Toast.LENGTH_SHORT).show();
             }
         }
+    }
+
+    // ---------- بستن همه ----------
+
+    private void confirmCloseAll() {
+        new AlertDialog.Builder(this)
+                .setTitle("بستن همه‌ی برنامه‌ها")
+                .setMessage("همه‌ی برنامه‌های باز (از جمله کروم و ادوبی) بسته می‌شوند و کار ذخیره‌نشده‌ی "
+                        + "آن‌ها از بین می‌رود. ادامه بدهم؟")
+                .setPositiveButton("بستن همه", (d, w) -> closeAll())
+                .setNegativeButton("انصراف", null)
+                .show();
+    }
+
+    /** پردازش‌های همه‌ی برنامه‌های قابل‌اجرا (به‌جز همین برنامه و صفحه‌ی اصلی) را می‌بندد. */
+    private void closeAll() {
+        ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        Set<String> targets = SwitcherService.launchablePackages(this);
+        targets.removeAll(SwitcherService.homePackages(this));
+        int n = 0;
+        for (String pkg : targets) {
+            try {
+                am.killBackgroundProcesses(pkg);
+                n++;
+            } catch (Exception ignored) {
+            }
+        }
+        // فهرست «برنامه‌های باز» از حالا از نو شروع شود
+        sp.edit().putLong(SwitcherService.KEY_CLEARED, System.currentTimeMillis()).apply();
+        refresh();
+        Toast.makeText(this, "دستور بستن " + n + " برنامه ارسال شد", Toast.LENGTH_LONG).show();
     }
 
     // ---------- انتخاب برنامه ----------
@@ -213,8 +365,8 @@ public class MainActivity extends Activity {
         boolean forExam = SwitcherService.KEY_EXAM.equals(key);
         List<Item> items = launchableApps();
         for (Item it : items) {
-            // برنامه‌های مرتبط (فایرفاکس / ادوبی) بالای فهرست با ستاره
-            it.suggested = forExam ? it.pkg.startsWith("org.mozilla.")
+            // برنامه‌های مرتبط (کروم / ادوبی) بالای فهرست با ستاره
+            it.suggested = forExam ? SwitcherService.isChrome(it.pkg)
                     : it.pkg.startsWith("com.adobe.");
         }
         Collections.sort(items, (a, c) -> {
@@ -230,7 +382,7 @@ public class MainActivity extends Activity {
             pkgs[i] = it.pkg;
         }
         new AlertDialog.Builder(this)
-                .setTitle(forExam ? "برنامه‌ی بوک‌یار (فایرفاکس)" : "برنامه‌ی ادوبی")
+                .setTitle(forExam ? "برنامه‌ی بوک‌یار (کروم)" : "برنامه‌ی ادوبی")
                 .setItems(names, (d, which) -> {
                     sp.edit().putString(key, pkgs[which])
                             .putBoolean(SwitcherService.KEY_ON, true).apply();
