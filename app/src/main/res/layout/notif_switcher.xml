@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- نوتیفیکیشن سبک: فقط دو دکمه‌ی بزرگ، بدون نیاز به باز کردن (expand) نوتیفیکیشن -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="64dp"
+    android:gravity="center_vertical"
+    android:layoutDirection="rtl"
+    android:orientation="horizontal"
+    android:paddingLeft="8dp"
+    android:paddingRight="8dp">
+
+    <Button
+        android:id="@+id/btn_exam"
+        android:layout_width="0dp"
+        android:layout_height="48dp"
+        android:layout_marginLeft="4dp"
+        android:layout_marginRight="4dp"
+        android:layout_weight="1"
+        android:text="@string/btn_exam"
+        android:textSize="16sp" />
+
+    <Button
+        android:id="@+id/btn_answer"
+        android:layout_width="0dp"
+        android:layout_height="48dp"
+        android:layout_marginLeft="4dp"
+        android:layout_marginRight="4dp"
+        android:layout_weight="1"
+        android:text="@string/btn_answer"
+        android:textSize="16sp" />
+</LinearLayout>
