@@ -102,8 +102,9 @@ public class SwitcherService extends Service {
 
     // رنگ‌های ملایم و کم‌نور تا توی چشم نزنند
     private static final int COL_BAR = 0xB31E232A;
-    private static final int COL_EXAM = 0xFF456581;
-    private static final int COL_ANS = 0xFF84504F;
+    private static final int COL_EXAM = 0x00000000; // بی‌رنگ
+    private static final int COL_ANS = 0x00000000;  // بی‌رنگ (بدون قرمز)
+    private static final int COL_CHIP_TEXT = 0xFFAEB3BA; // متن خاکستری دکمه‌ها
     private static final int COL_NEUTRAL = 0xFF4A5560;
     private static final int COL_MINI_SMALL = 0xFF3C4650;
     private static final int COL_TEXT = 0xFFE8EAED;
@@ -713,7 +714,7 @@ public class SwitcherService extends Service {
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setPadding(dp(8), 0, dp(8), 0);
-        styleChip(t, color, COL_TEXT, h * 0.38f, dp(10));
+        styleChip(t, color, COL_CHIP_TEXT, h * 0.38f, dp(10));
         if (pi != null) {
             t.setOnClickListener(v -> {
                 try {
