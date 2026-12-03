@@ -13,6 +13,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
@@ -23,8 +24,22 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.Process;
+import android.provider.Settings;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.WindowManager;
+import android.widget.LinearLayout;
 import android.widget.RemoteViews;
+import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -50,6 +65,8 @@ public class SwitcherService extends Service {
     static final String KEY_LINK = "link"; // true = کروم با لینک شورتکات باز شود
     static final String KEY_URL = "url";
     static final String KEY_CLEARED = "cleared"; // زمان آخرین «بستن همه»
+    static final String KEY_OVERLAY = "overlay"; // true = نوار شناور بالای صفحه
+    static final String KEY_MINI = "mini"; // true = نوار شناور کوچک‌شده
 
     static final String DEFAULT_URL = "http://192.168.1.100:8000/";
     /** همان extra ای که شورتکات صفحه‌ی اصلی کروم می‌گذارد: اگر تبی با همین لینک باز است همان را جلو بیاور. */
@@ -64,9 +81,33 @@ public class SwitcherService extends Service {
 
     private static final int[] APP_SLOTS = {R.id.app1, R.id.app2, R.id.app3, R.id.app4};
 
+    /** میانبرهای وب نصب‌شده از کروم (WebAPK) هر کدام یک بسته‌ی جدا با این پیشوند هستند. */
+    private static final String WEBAPK_PREFIX = "org.chromium.webapk.";
+    /** آخرین صفحه‌ی (Activity) دیده‌شده‌ی هر برنامه؛ برای باز کردن برنامه‌هایی که intent لانچر ندارند. */
+    private static final Map<String, String> LAST_CLASS = new HashMap<>();
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private String lastKey = null;
     private boolean receiverOn = false;
+
+    // نوار شناور
+    private WindowManager wm;
+    private LinearLayout bar;   // کل نوار
+    private LinearLayout row;   // دکمه‌های برنامه‌ها
+    private TextView miniBtn;   // دکمه‌ی کوچک/بزرگ کردن
+    private GradientDrawable barBg;
+    private boolean barAttached = false;
+    private boolean barDragging = false;
+    private List<String> lastApps = null;
+
+    // رنگ‌های ملایم و کم‌نور تا توی چشم نزنند
+    private static final int COL_BAR = 0xB31E232A;
+    private static final int COL_EXAM = 0xFF456581;
+    private static final int COL_ANS = 0xFF84504F;
+    private static final int COL_NEUTRAL = 0xFF4A5560;
+    private static final int COL_MINI_SMALL = 0xFF3C4650;
+    private static final int COL_TEXT = 0xFFE8EAED;
+    private static final int COL_TEXT_DIM = 0xFFC3C8CF;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -103,6 +144,7 @@ public class SwitcherService extends Service {
         } else {
             startForeground(NOTIF_ID, n);
         }
+        syncOverlay(apps);
 
         handler.removeCallbacks(tick);
         if (watch) {
@@ -123,9 +165,20 @@ public class SwitcherService extends Service {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // چرخش صفحه: اندازه و جای نوار از نو محاسبه شود
+        if (bar != null) {
+            removeOverlay();
+            syncOverlay(lastApps);
+        }
+    }
+
+    @Override
     public void onDestroy() {
         handler.removeCallbacks(tick);
         stopReceiver();
+        removeOverlay();
         super.onDestroy();
     }
 
@@ -147,6 +200,7 @@ public class SwitcherService extends Service {
         lastKey = k;
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null) nm.notify(NOTIF_ID, build(this, apps));
+        syncOverlay(apps);
     }
 
     private static String key(List<String> apps) {
@@ -220,11 +274,27 @@ public class SwitcherService extends Service {
         return out;
     }
 
+    static boolean isWebApk(String pkg) {
+        return pkg != null && pkg.startsWith(WEBAPK_PREFIX);
+    }
+
+    /**
+     * برنامه‌ای که می‌شود به آن جابه‌جا شد: برنامه‌ی لانچری، یا میانبر وب (WebAPK) و هر بسته‌ی دیگری
+     * که intent لانچر دارد. میانبرهای وب همیشه در فهرست لانچر نیستند، برای همین فقط به آن فهرست
+     * تکیه نمی‌کنیم.
+     */
+    private static boolean switchable(Context c, String pkg, Set<String> launchable, Set<String> home) {
+        if (pkg == null || pkg.equals(c.getPackageName()) || home.contains(pkg)) return false;
+        if (launchable.contains(pkg) || isWebApk(pkg)) return true;
+        return c.getPackageManager().getLaunchIntentForPackage(pkg) != null;
+    }
+
     /**
      * حالت عادی (auto=false): آخرین برنامه‌هایی که جلو آمده‌اند (جدیدترین اول)، بدون این برنامه،
      * ادوبی، صفحه‌ی اصلی و برنامه‌ای که همین الان روی صفحه است.
      * حالت خودکار (auto=true): فقط یک برنامه، همان «برنامه‌ی آزمون» = جدیدترین برنامه‌ای که
-     * این برنامه، ادوبی یا صفحه‌ی اصلی نیست (برنامه‌ی روی صفحه هم حساب می‌شود).
+     * این برنامه، ادوبی یا صفحه‌ی اصلی نیست (برنامه‌ی روی صفحه هم حساب می‌شود). میانبرهای وب
+     * (WebAPK) هم برنامه حساب می‌شوند.
      * اگر اجازه‌ی دسترسی نباشد null برمی‌گرداند.
      */
     static List<String> readApps(Context c, boolean auto) {
@@ -244,29 +314,27 @@ public class SwitcherService extends Service {
             while (ev.hasNextEvent()) {
                 ev.getNextEvent(e);
                 if (e.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND) {
-                    last.put(e.getPackageName(), e.getTimeStamp());
-                    top = e.getPackageName();
+                    String pkg = e.getPackageName();
+                    last.put(pkg, e.getTimeStamp());
+                    String cls = e.getClassName();
+                    if (cls != null) LAST_CLASS.put(pkg, cls);
+                    top = pkg;
                 }
             }
 
-            Set<String> ok = launchablePackages(c);
-            ok.removeAll(homePackages(c));
-            ok.remove(sp.getString(KEY_ANS, null));
-            if (auto) {
-                Set<String> adobes = new HashSet<>();
-                for (String p : ok) {
-                    if (p.startsWith("com.adobe.")) adobes.add(p);
-                }
-                ok.removeAll(adobes);
-            }
+            Set<String> launchable = launchablePackages(c);
+            Set<String> home = homePackages(c);
+            String ans = sp.getString(KEY_ANS, null);
 
             List<Map.Entry<String, Long>> sorted = new ArrayList<>(last.entrySet());
-            Collections.sort(sorted, (a, b) -> Long.compare(b.getValue(), a.getValue()));
+            Collections.sort(sorted, (x, y) -> Long.compare(y.getValue(), x.getValue()));
             int max = auto ? 1 : MAX_APPS;
             List<String> out = new ArrayList<>();
             for (Map.Entry<String, Long> en : sorted) {
                 String pkg = en.getKey();
-                if (!ok.contains(pkg)) continue;
+                if (!switchable(c, pkg, launchable, home)) continue;
+                if (pkg.equals(ans)) continue;
+                if (auto && pkg.startsWith("com.adobe.")) continue;
                 if (!auto && pkg.equals(top)) continue;
                 out.add(pkg);
                 if (out.size() >= max) break;
@@ -278,7 +346,8 @@ public class SwitcherService extends Service {
                     if (!out.get(0).equals(saved)) {
                         sp.edit().putString(KEY_AUTO_LAST, out.get(0)).apply();
                     }
-                } else if (saved != null && ok.contains(saved)) {
+                } else if (saved != null && !saved.equals(ans) && !saved.startsWith("com.adobe.")
+                        && switchable(c, saved, launchable, home)) {
                     out.add(saved); // مثلاً بعد از «بستن همه» یا وقتی فهرست رویدادها خالی است
                 }
             }
@@ -347,27 +416,57 @@ public class SwitcherService extends Service {
         return b.build();
     }
 
-    /**
-     * دو دکمه‌ی بزرگ که همیشه دیده می‌شوند (حتی وقتی نوتیفیکیشن جمع است).
-     * در حالت خودکار، دکمه‌ی بوک‌یار به برنامه‌ی شناسایی‌شده (auto) می‌رود و نامش روی دکمه می‌آید؛
-     * اگر چیزی شناسایی نشده بود، همان برنامه‌ی انتخابی در تنظیمات.
-     */
-    private static RemoteViews twoViews(Context c, List<String> auto) {
-        RemoteViews rv = new RemoteViews(c.getPackageName(), R.layout.notif_switcher);
-        PendingIntent examPi = null;
-        if (auto != null && !auto.isEmpty()) {
-            PackageManager pm = c.getPackageManager();
-            String pkg = auto.get(0);
-            Intent li = pm.getLaunchIntentForPackage(pkg);
-            if (li != null) {
-                li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                examPi = PendingIntent.getActivity(c, 1, li,
-                        imm() | PendingIntent.FLAG_UPDATE_CURRENT);
-                rv.setTextViewText(R.id.btn_exam, "بوک‌یار (" + labelOf(pm, pkg) + ")");
+    /** Intent باز کردن یک برنامه؛ اگر intent لانچر نداشت (مثل بعضی میانبرهای وب) آخرین صفحه‌ی دیده‌شده‌اش. */
+    private static Intent launchIntent(Context c, String pkg) {
+        Intent li = c.getPackageManager().getLaunchIntentForPackage(pkg);
+        if (li == null) {
+            String cls = LAST_CLASS.get(pkg);
+            if (cls != null) {
+                li = new Intent(Intent.ACTION_MAIN);
+                li.setClassName(pkg, cls);
             }
         }
-        if (examPi == null) examPi = launchPi(c, 1, KEY_EXAM);
-        rv.setOnClickPendingIntent(R.id.btn_exam, examPi);
+        if (li != null) li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return li;
+    }
+
+    private static PendingIntent appPi(Context c, int req, String pkg) {
+        Intent li = launchIntent(c, pkg);
+        if (li == null) return null;
+        return PendingIntent.getActivity(c, req, li, imm() | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    /** نام و کار یک دکمه. */
+    private static class Target {
+        PendingIntent pi;
+        String label;
+    }
+
+    /**
+     * دکمه‌ی بوک‌یار. در حالت خودکار به برنامه‌ی شناسایی‌شده (auto) می‌رود و نامش روی دکمه می‌آید؛
+     * اگر چیزی شناسایی نشده بود، همان برنامه‌ی انتخابی در تنظیمات.
+     */
+    private static Target examTarget(Context c, List<String> auto) {
+        Target t = new Target();
+        t.label = "بوک‌یار";
+        if (auto != null && !auto.isEmpty()) {
+            String pkg = auto.get(0);
+            PendingIntent pi = appPi(c, 1, pkg);
+            if (pi != null) {
+                t.pi = pi;
+                t.label = "بوک‌یار (" + labelOf(c.getPackageManager(), pkg) + ")";
+            }
+        }
+        if (t.pi == null) t.pi = launchPi(c, 1, KEY_EXAM);
+        return t;
+    }
+
+    /** دو دکمه‌ی بزرگ که همیشه دیده می‌شوند (حتی وقتی نوتیفیکیشن جمع است). */
+    private static RemoteViews twoViews(Context c, List<String> auto) {
+        RemoteViews rv = new RemoteViews(c.getPackageName(), R.layout.notif_switcher);
+        Target t = examTarget(c, auto);
+        rv.setTextViewText(R.id.btn_exam, t.label);
+        rv.setOnClickPendingIntent(R.id.btn_exam, t.pi);
         rv.setOnClickPendingIntent(R.id.btn_answer, launchPi(c, 2, KEY_ANS));
         return rv;
     }
@@ -382,12 +481,8 @@ public class SwitcherService extends Service {
                 String pkg = apps.get(i);
                 rv.setViewVisibility(id, View.VISIBLE);
                 rv.setTextViewText(id, labelOf(pm, pkg));
-                Intent li = pm.getLaunchIntentForPackage(pkg);
-                if (li != null) {
-                    li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    rv.setOnClickPendingIntent(id, PendingIntent.getActivity(c, 20 + i, li,
-                            imm() | PendingIntent.FLAG_UPDATE_CURRENT));
-                }
+                PendingIntent pi = appPi(c, 20 + i, pkg);
+                if (pi != null) rv.setOnClickPendingIntent(id, pi);
             } else if (i == 0) {
                 rv.setViewVisibility(id, View.VISIBLE);
                 rv.setTextViewText(id, "برنامه‌ی باز دیگری نیست");
@@ -404,6 +499,306 @@ public class SwitcherService extends Service {
         } catch (Exception e) {
             return pkg;
         }
+    }
+
+    // ---------- نوار شناور بالای صفحه ----------
+
+    /** اجازه‌ی «نمایش روی برنامه‌های دیگر» (از اندروید ۶ باید کاربر دستی بدهد). */
+    static boolean canOverlay(Context c) {
+        return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(c);
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    /** نوار را (اگر خواسته شده و اجازه هست) نشان می‌دهد و دکمه‌هایش را به‌روز می‌کند، وگرنه برمی‌دارد. */
+    private void syncOverlay(List<String> apps) {
+        lastApps = apps;
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (!sp.getBoolean(KEY_OVERLAY, false) || !canOverlay(this)) {
+            removeOverlay();
+            return;
+        }
+        try {
+            if (bar == null) createOverlay();
+            fillOverlay(apps);
+        } catch (Exception ex) {
+            removeOverlay();
+        }
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    private DisplayMetrics metrics() {
+        return getResources().getDisplayMetrics();
+    }
+
+    /** اندازه‌ها بر پایه‌ی ضلع کوتاه‌ترِ صفحه‌اند تا در هر تبلت/گوشی و هر جهتی متناسب باشند. */
+    private int shortSide() {
+        DisplayMetrics m = metrics();
+        return Math.min(m.widthPixels, m.heightPixels);
+    }
+
+    private int chipH() {
+        return clamp(Math.round(shortSide() * 0.062f), dp(34), dp(50));
+    }
+
+    private int miniPx() {
+        return clamp(Math.round(shortSide() * 0.058f), dp(30), dp(42));
+    }
+
+    private int fullW() {
+        return Math.min(metrics().widthPixels, Math.round(shortSide() * 0.94f));
+    }
+
+    private int statusBarH() {
+        int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        return id > 0 ? getResources().getDimensionPixelSize(id) : dp(24);
+    }
+
+    private boolean isMini() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_MINI, false);
+    }
+
+    private int barW(boolean mini) {
+        return mini ? miniPx() + 2 * dp(4) : fullW();
+    }
+
+    private int barH(boolean mini) {
+        return (mini ? miniPx() : chipH()) + 2 * dp(4);
+    }
+
+    /** جای نوار به‌صورت کسری از صفحه ذخیره می‌شود تا با چرخش صفحه هم درست بماند. */
+    private int[] posFromPrefs(boolean mini) {
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String k = mini ? "m" : "f";
+        float fx = sp.getFloat("posx_" + k, mini ? 1f : 0.5f);
+        float fy = sp.getFloat("posy_" + k, mini ? 0.02f : 0f);
+        DisplayMetrics m = metrics();
+        int minY = statusBarH();
+        int maxX = Math.max(0, m.widthPixels - barW(mini));
+        int maxY = Math.max(minY, m.heightPixels - barH(mini));
+        return new int[]{Math.round(fx * maxX), minY + Math.round(fy * (maxY - minY))};
+    }
+
+    private void savePos(boolean mini, int x, int y) {
+        DisplayMetrics m = metrics();
+        int minY = statusBarH();
+        int maxX = Math.max(1, m.widthPixels - barW(mini));
+        int maxY = Math.max(minY + 1, m.heightPixels - barH(mini));
+        float fx = Math.max(0f, Math.min(1f, x / (float) maxX));
+        float fy = Math.max(0f, Math.min(1f, (y - minY) / (float) (maxY - minY)));
+        String k = mini ? "m" : "f";
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putFloat("posx_" + k, fx).putFloat("posy_" + k, fy).apply();
+    }
+
+    /** نوار قابل‌جابه‌جایی: کشیدن از هر جای آن (دکمه‌ها هم) آن را جابه‌جا می‌کند، لمس کوتاه دکمه را می‌زند. */
+    private class DragBar extends LinearLayout {
+        private final int slop = ViewConfiguration.get(SwitcherService.this).getScaledTouchSlop();
+        private float downX, downY;
+        private int startX, startY;
+
+        DragBar(Context c) {
+            super(c);
+        }
+
+        private void begin(MotionEvent e) {
+            downX = e.getRawX();
+            downY = e.getRawY();
+            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) getLayoutParams();
+            startX = lp.x;
+            startY = lp.y;
+            barDragging = false;
+        }
+
+        private void checkSlop(MotionEvent e) {
+            if (!barDragging && (Math.abs(e.getRawX() - downX) > slop
+                    || Math.abs(e.getRawY() - downY) > slop)) {
+                barDragging = true;
+            }
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) {
+                begin(e);
+            } else if (a == MotionEvent.ACTION_MOVE) {
+                checkSlop(e);
+            }
+            return barDragging;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) {
+                begin(e);
+            } else if (a == MotionEvent.ACTION_MOVE) {
+                checkSlop(e);
+                if (barDragging && barAttached) {
+                    DisplayMetrics m = metrics();
+                    int minY = statusBarH();
+                    int maxX = Math.max(0, m.widthPixels - getWidth());
+                    int maxY = Math.max(minY, m.heightPixels - getHeight());
+                    WindowManager.LayoutParams lp = (WindowManager.LayoutParams) getLayoutParams();
+                    lp.x = clamp(Math.round(startX + e.getRawX() - downX), 0, maxX);
+                    lp.y = clamp(Math.round(startY + e.getRawY() - downY), minY, maxY);
+                    wm.updateViewLayout(this, lp);
+                }
+            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                if (barDragging && barAttached) {
+                    WindowManager.LayoutParams lp = (WindowManager.LayoutParams) getLayoutParams();
+                    savePos(isMini(), lp.x, lp.y);
+                }
+                barDragging = false;
+            }
+            return true;
+        }
+    }
+
+    private void createOverlay() {
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        bar = new DragBar(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        barBg = new GradientDrawable();
+        barBg.setColor(COL_BAR);
+        barBg.setCornerRadius(dp(14));
+        bar.setBackground(barBg);
+
+        row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        bar.addView(row, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        miniBtn = new TextView(this);
+        miniBtn.setOnClickListener(v -> {
+            SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+            sp.edit().putBoolean(KEY_MINI, !sp.getBoolean(KEY_MINI, false)).apply();
+            applyMini();
+        });
+        bar.addView(miniBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+    }
+
+    private void fillOverlay(List<String> apps) {
+        row.removeAllViews();
+        PackageManager pm = getPackageManager();
+        boolean appsLayout = apps != null && isAppsMode(this);
+        if (appsLayout) {
+            if (apps.isEmpty()) addChip("برنامه‌ی باز دیگری نیست", COL_NEUTRAL, null);
+            for (int i = 0; i < apps.size() && i < MAX_APPS; i++) {
+                String pkg = apps.get(i);
+                addChip(labelOf(pm, pkg), COL_EXAM, appPi(this, 20 + i, pkg));
+            }
+        } else {
+            Target t = examTarget(this, apps != null && isAutoMode(this) ? apps : null);
+            addChip(t.label, COL_EXAM, t.pi);
+            addChip(getString(R.string.btn_answer), COL_ANS, launchPi(this, 2, KEY_ANS));
+        }
+        applyMini();
+    }
+
+    private void addChip(String label, int color, final PendingIntent pi) {
+        int h = chipH();
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTypeface(t.getTypeface(), Typeface.BOLD);
+        t.setGravity(Gravity.CENTER);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setPadding(dp(8), 0, dp(8), 0);
+        styleChip(t, color, COL_TEXT, h * 0.38f, dp(10));
+        if (pi != null) {
+            t.setOnClickListener(v -> {
+                try {
+                    pi.send();
+                } catch (PendingIntent.CanceledException ignored) {
+                }
+            });
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, h, 1f);
+        lp.setMargins(dp(3), 0, dp(3), 0);
+        row.addView(t, lp);
+    }
+
+    private void styleChip(TextView t, int bg, int fg, float textPx, float radius) {
+        t.setTextColor(fg);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx);
+        t.setGravity(Gravity.CENTER);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(bg);
+        g.setCornerRadius(radius);
+        t.setBackground(g);
+    }
+
+    private WindowManager.LayoutParams overlayParams(boolean mini) {
+        int type = Build.VERSION.SDK_INT >= 26
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                mini ? WindowManager.LayoutParams.WRAP_CONTENT : fullW(),
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                type,
+                // کلیدهای صفحه‌کلید و لمس بقیه‌ی صفحه به برنامه‌ی زیرین می‌رسد؛ فقط خود نوار لمس می‌شود
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
+        int[] pos = posFromPrefs(mini);
+        lp.x = pos[0];
+        lp.y = pos[1];
+        // کوچک‌شده کم‌رنگ‌تر است تا حواس را پرت نکند
+        lp.alpha = mini ? 0.55f : 0.93f;
+        return lp;
+    }
+
+    /** حالت کوچک/بزرگ را اعمال می‌کند؛ بار اول نوار را با حرکت از بالا وارد صفحه می‌کند. */
+    private void applyMini() {
+        boolean m = isMini();
+        int pad = dp(4);
+        bar.setPadding(pad, pad, pad, pad);
+        row.setVisibility(m ? View.GONE : View.VISIBLE);
+        barBg.setColor(m ? 0x00000000 : COL_BAR);
+
+        int mp = m ? miniPx() : chipH();
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(mp, mp);
+        mlp.setMargins(m ? 0 : dp(3), 0, m ? 0 : dp(3), 0);
+        miniBtn.setLayoutParams(mlp);
+        miniBtn.setText(m ? "⇄" : "–");
+        styleChip(miniBtn, m ? COL_MINI_SMALL : COL_NEUTRAL, m ? COL_TEXT_DIM : COL_TEXT,
+                mp * (m ? 0.48f : 0.5f), m ? mp / 2f : dp(10));
+
+        WindowManager.LayoutParams lp = overlayParams(m);
+        if (barAttached) {
+            if (!barDragging) wm.updateViewLayout(bar, lp);
+        } else {
+            bar.setTranslationY(-dp(64));
+            wm.addView(bar, lp);
+            barAttached = true;
+            bar.animate().translationY(0).setDuration(250).start();
+        }
+    }
+
+    private void removeOverlay() {
+        if (bar != null) {
+            try {
+                if (barAttached) wm.removeView(bar);
+            } catch (Exception ignored) {
+            }
+        }
+        bar = null;
+        row = null;
+        miniBtn = null;
+        barBg = null;
+        barAttached = false;
+        barDragging = false;
     }
 
     // ---------- باز کردن برنامه ----------

@@ -6,6 +6,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- نوار شناور بالای صفحه (نمایش روی برنامه‌های دیگر) -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- دیدن همه‌ی برنامه‌ها، از جمله میانبرهای وب (WebAPK) که در فهرست لانچر نیستند -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
     <!-- بستن پردازش‌های پس‌زمینه‌ی برنامه‌های دیگر («بستن همه») -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <!-- دیدن آخرین برنامه‌های باز؛ کاربر باید در تنظیمات «دسترسی به مصرف برنامه‌ها» را روشن کند -->

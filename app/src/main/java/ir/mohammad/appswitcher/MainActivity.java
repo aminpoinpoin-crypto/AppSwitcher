@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -16,6 +17,7 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -39,6 +41,9 @@ public class MainActivity extends Activity {
     private SharedPreferences sp;
     private TextView examName, ansName, usageInfo;
     private Button usageBtn;
+    private CheckBox overlayCb;
+    private TextView overlayInfo;
+    private Button overlayBtn;
     private EditText urlEdit;
     private boolean urlDirty = false;
 
@@ -68,6 +73,7 @@ public class MainActivity extends Activity {
         super.onResume();
         // بعد از برگشتن از تنظیمات (اجازه‌ی دسترسی به مصرف برنامه‌ها) وضعیت به‌روز شود
         updateUsageUi();
+        updateOverlayUi();
         refresh();
     }
 
@@ -251,6 +257,34 @@ public class MainActivity extends Activity {
         });
         root.addView(rg);
 
+        // --- نوار شناور بالای صفحه ---
+        root.addView(text("\nنوار شناور بالای صفحه", 16, true));
+        root.addView(text("پاپ‌آپ نوتیفیکیشن بعد از چند ثانیه خودش جمع می‌شود و اندروید اجازه نمی‌دهد بماند. "
+                + "این نوار روی همه‌ی برنامه‌ها (حتی داخل بوک‌یار و ادوبی) می‌ماند و همان دکمه‌های "
+                + "جابه‌جایی را دارد. با کشیدن آن را هر جای صفحه ببر. دکمه‌ی «–» آن را کوچک و کم‌رنگ می‌کند "
+                + "و «⇄» دوباره بازش می‌کند. اندازه‌اش خودکار با صفحه‌ی دستگاه و چرخش آن می‌خواند.", 13, false));
+        overlayCb = new CheckBox(this);
+        overlayCb.setText("نمایش نوار شناور بالای صفحه");
+        overlayCb.setChecked(sp.getBoolean(SwitcherService.KEY_OVERLAY, false));
+        overlayCb.setOnCheckedChangeListener((v, on) -> {
+            sp.edit().putBoolean(SwitcherService.KEY_OVERLAY, on).apply();
+            if (on && !SwitcherService.canOverlay(this)) openOverlaySettings();
+            updateOverlayUi();
+            refresh();
+        });
+        root.addView(overlayCb);
+        overlayInfo = text("برای نمایش روی برنامه‌های دیگر باید اجازه‌ی «نمایش روی برنامه‌های دیگر» "
+                + "(Display over other apps) را برای این برنامه روشن کنی.", 13, false);
+        root.addView(overlayInfo);
+        overlayBtn = button("دادن اجازه‌ی نمایش روی برنامه‌های دیگر", v -> openOverlaySettings());
+        root.addView(overlayBtn);
+        root.addView(button("بازگرداندن نوار به جای اول", v -> {
+            sp.edit().remove("posx_f").remove("posy_f").remove("posx_m").remove("posy_m")
+                    .putBoolean(SwitcherService.KEY_MINI, false).apply();
+            refresh();
+        }));
+        updateOverlayUi();
+
         root.addView(text("\n", 8, false));
         root.addView(button("نمایش / به‌روزرسانی نوتیفیکیشن", v -> {
             sp.edit().putBoolean(SwitcherService.KEY_ON, true).apply();
@@ -294,6 +328,22 @@ public class MainActivity extends Activity {
                 ? "اجازه‌ی دسترسی داده شده ✓"
                 : "برای شناسایی برنامه‌های باز، باید «دسترسی به مصرف برنامه‌ها» را برای این برنامه روشن کنی: "
                 + "دکمه‌ی زیر را بزن، «جابه‌جایی سریع» را پیدا کن و اجازه بده. تا آن موقع همان دو دکمه نمایش داده می‌شود.");
+    }
+
+    private void openOverlaySettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception e) {
+            Toast.makeText(this, "این گزینه در این دستگاه نیست", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void updateOverlayUi() {
+        if (overlayCb == null) return;
+        boolean need = overlayCb.isChecked() && !SwitcherService.canOverlay(this);
+        overlayInfo.setVisibility(need ? View.VISIBLE : View.GONE);
+        overlayBtn.setVisibility(need ? View.VISIBLE : View.GONE);
     }
 
     private void refresh() {
