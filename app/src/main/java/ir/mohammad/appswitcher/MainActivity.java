@@ -39,7 +39,7 @@ public class MainActivity extends Activity {
     private static final String ADOBE_READER = "com.adobe.reader";
 
     private SharedPreferences sp;
-    private TextView examName, ansName, usageInfo;
+    private TextView examName, ansName, usageInfo, pwaName;
     private Button usageBtn;
     private CheckBox overlayCb;
     private TextView overlayInfo;
@@ -153,6 +153,16 @@ public class MainActivity extends Activity {
         root.addView(text("در حالت «شناسایی خودکار» لازم نیست چیزی انتخاب کنی؛ این بخش فقط وقتی "
                 + "استفاده می‌شود که برنامه‌ی آزمون هنوز شناسایی نشده باشد.", 12, false));
 
+        // --- میانبر وب (PWA) ---
+        root.addView(text("\nمیانبر وب (PWA) بوک‌یار", 16, true));
+        pwaName = text("", 15, false);
+        root.addView(pwaName);
+        root.addView(button("انتخاب میانبر وب (PWA)", v -> pickPwa()));
+        root.addView(text("وقتی میانبر وب پیدا یا انتخاب شود، دکمه‌ی بوک‌یار به‌جای کروم مستقیم همان را "
+                + "باز می‌کند (همان‌طور که رها کرده بودی). حالت «خودکار» میانبری را برمی‌دارد که آدرسش با "
+                + "لینک پایین یکی باشد.", 12, false));
+        root.addView(button("دیدن آخرین برنامه‌هایی که سیستم دیده (عیب‌یابی)", v -> showRecent()));
+
         RadioGroup rgLink = new RadioGroup(this);
         RadioButton rLink = new RadioButton(this);
         rLink.setId(1003);
@@ -261,7 +271,7 @@ public class MainActivity extends Activity {
         root.addView(text("\nنوار شناور بالای صفحه", 16, true));
         root.addView(text("پاپ‌آپ نوتیفیکیشن بعد از چند ثانیه خودش جمع می‌شود و اندروید اجازه نمی‌دهد بماند. "
                 + "این نوار روی همه‌ی برنامه‌ها (حتی داخل بوک‌یار و ادوبی) می‌ماند و همان دکمه‌های "
-                + "جابه‌جایی را دارد. با کشیدن آن را هر جای صفحه ببر. پشت دکمه‌ها نامرئی است و فقط نوشته‌ی خاکستری دیده می‌شود. دکمه‌ی «–» آن را کوچک می‌کند "
+                + "جابه‌جایی را دارد. با کشیدن آن را هر جای صفحه ببر. پشت دکمه‌ها نامرئی است و فقط نوشته‌ی کم‌نور دیده می‌شود. دکمه‌ی «–» آن را کوچک می‌کند "
                 + "و «⇄» دوباره بازش می‌کند. اندازه‌اش خودکار با صفحه‌ی دستگاه و چرخش آن می‌خواند.", 13, false));
         overlayCb = new CheckBox(this);
         overlayCb.setText("نمایش نوار شناور بالای صفحه");
@@ -278,6 +288,27 @@ public class MainActivity extends Activity {
         root.addView(overlayInfo);
         overlayBtn = button("دادن اجازه‌ی نمایش روی برنامه‌های دیگر", v -> openOverlaySettings());
         root.addView(overlayBtn);
+
+        // --- رنگ نوشته‌ی نوار ---
+        root.addView(text("\nرنگ نوشته‌ی نوار شناور", 14, true));
+        final String[] colNames = {"آبی‌خاکستری ملایم (پیشنهادی)", "سبز مریم‌گلی", "شنی گرم",
+                "خاکستری خنثی", "خاکستری روشن (برای صفحه‌ی تیره)"};
+        RadioGroup rgCol = new RadioGroup(this);
+        for (int i = 0; i < colNames.length; i++) {
+            RadioButton rb = new RadioButton(this);
+            rb.setId(2000 + i);
+            rb.setText(colNames[i]);
+            rb.setTextColor(SwitcherService.TXT_COLORS[i]); // پیش‌نمایش همان رنگ
+            rgCol.addView(rb);
+        }
+        rgCol.check(2000 + Math.max(0, Math.min(colNames.length - 1,
+                sp.getInt(SwitcherService.KEY_TXT, 0))));
+        rgCol.setOnCheckedChangeListener((g, id) -> {
+            sp.edit().putInt(SwitcherService.KEY_TXT, id - 2000).apply();
+            refresh();
+        });
+        root.addView(rgCol);
+
         root.addView(button("بازگرداندن نوار به جای اول", v -> {
             sp.edit().remove("posx_f").remove("posy_f").remove("posx_m").remove("posy_m")
                     .putBoolean(SwitcherService.KEY_MINI, false).apply();
@@ -346,7 +377,17 @@ public class MainActivity extends Activity {
         overlayBtn.setVisibility(need ? View.VISIBLE : View.GONE);
     }
 
+    private String pwaStatus() {
+        String chosen = sp.getString(SwitcherService.KEY_PWA, null);
+        if ("none".equals(chosen)) return "خاموش (دکمه‌ی بوک‌یار خود کروم را باز می‌کند)";
+        String pkg = SwitcherService.pwaPackage(this);
+        if (pkg == null) return "پیدا نشد (فعلاً کروم باز می‌شود)";
+        return (chosen != null ? "انتخاب‌شده: " : "خودکار: ") + label(pkg);
+    }
+
     private void refresh() {
+        SwitcherService.resetPwaCache();
+        pwaName.setText(pwaStatus());
         examName.setText(label(sp.getString(SwitcherService.KEY_EXAM, null)));
         ansName.setText(label(sp.getString(SwitcherService.KEY_ANS, null)));
         boolean ready = sp.getBoolean(SwitcherService.KEY_ON, true)
@@ -392,6 +433,53 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "دستور بستن " + n + " برنامه ارسال شد", Toast.LENGTH_LONG).show();
     }
 
+    // ---------- میانبر وب (PWA) ----------
+
+    private void pickPwa() {
+        List<String> pk = SwitcherService.webApks(this);
+        final List<String> keys = new ArrayList<>();
+        final List<String> names = new ArrayList<>();
+        names.add("خودکار (تشخیص با لینک بوک‌یار)");
+        keys.add(null);
+        names.add("هیچ — خود کروم باز شود");
+        keys.add("none");
+        for (String p : pk) {
+            names.add(label(p));
+            keys.add(p);
+        }
+        if (pk.isEmpty()) {
+            Toast.makeText(this, "میانبر وب نصب‌شده‌ای پیدا نشد؛ شاید آیکون فقط یک میانبر ساده‌ی کروم است",
+                    Toast.LENGTH_LONG).show();
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("میانبر وب (PWA) بوک‌یار")
+                .setItems(names.toArray(new String[0]), (d, which) -> {
+                    String k = keys.get(which);
+                    SharedPreferences.Editor ed = sp.edit();
+                    if (k == null) ed.remove(SwitcherService.KEY_PWA);
+                    else ed.putString(SwitcherService.KEY_PWA, k);
+                    ed.putBoolean(SwitcherService.KEY_ON, true).apply();
+                    refresh();
+                })
+                .show();
+    }
+
+    private void showRecent() {
+        if (!SwitcherService.hasUsageAccess(this)) {
+            Toast.makeText(this, "اول «دسترسی به مصرف برنامه‌ها» را روشن کن", Toast.LENGTH_LONG).show();
+            return;
+        }
+        List<String> r = SwitcherService.recentForeground(this, 12);
+        StringBuilder sb = new StringBuilder();
+        for (String x : r) sb.append(x).append("\n\n");
+        if (r.isEmpty()) sb.append("چیزی ثبت نشده است.");
+        new AlertDialog.Builder(this)
+                .setTitle("آخرین برنامه‌ها (جدیدترین بالا)")
+                .setMessage(sb.toString())
+                .setPositiveButton("باشه", null)
+                .show();
+    }
+
     // ---------- انتخاب برنامه ----------
 
     private List<Item> launchableApps() {
@@ -416,7 +504,7 @@ public class MainActivity extends Activity {
         List<Item> items = launchableApps();
         for (Item it : items) {
             // برنامه‌های مرتبط (کروم / ادوبی) بالای فهرست با ستاره
-            it.suggested = forExam ? SwitcherService.isChrome(it.pkg)
+            it.suggested = forExam ? (SwitcherService.isChrome(it.pkg) || SwitcherService.isWebApk(it.pkg))
                     : it.pkg.startsWith("com.adobe.");
         }
         Collections.sort(items, (a, c) -> {
@@ -434,8 +522,13 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle(forExam ? "برنامه‌ی بوک‌یار (کروم)" : "برنامه‌ی ادوبی")
                 .setItems(names, (d, which) -> {
-                    sp.edit().putString(key, pkgs[which])
-                            .putBoolean(SwitcherService.KEY_ON, true).apply();
+                    SharedPreferences.Editor ed = sp.edit();
+                    ed.putString(key, pkgs[which]).putBoolean(SwitcherService.KEY_ON, true);
+                    // اگر خود میانبر وب را به‌عنوان بوک‌یار انتخاب کرد، همان PWA بوک‌یار هم هست
+                    if (forExam && SwitcherService.isWebApk(pkgs[which])) {
+                        ed.putString(SwitcherService.KEY_PWA, pkgs[which]);
+                    }
+                    ed.apply();
                     refresh();
                 })
                 .show();

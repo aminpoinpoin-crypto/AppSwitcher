@@ -14,6 +14,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
@@ -67,6 +68,8 @@ public class SwitcherService extends Service {
     static final String KEY_CLEARED = "cleared"; // زمان آخرین «بستن همه»
     static final String KEY_OVERLAY = "overlay"; // true = نوار شناور بالای صفحه
     static final String KEY_MINI = "mini"; // true = نوار شناور کوچک‌شده
+    static final String KEY_TXT = "txtcol"; // شماره‌ی رنگ نوشته‌ی نوار شناور (از TXT_COLORS)
+    static final String KEY_PWA = "pwa"; // بسته‌ی میانبر وب (PWA) بوک‌یار؛ null = خودکار، "none" = خاموش
 
     static final String DEFAULT_URL = "http://192.168.1.100:8000/";
     /** همان extra ای که شورتکات صفحه‌ی اصلی کروم می‌گذارد: اگر تبی با همین لینک باز است همان را جلو بیاور. */
@@ -104,11 +107,19 @@ public class SwitcherService extends Service {
     private static final int COL_BAR = 0x00000000; // پشت دکمه‌ها نامرئی
     private static final int COL_EXAM = 0x00000000; // بی‌رنگ
     private static final int COL_ANS = 0x00000000;  // بی‌رنگ (بدون قرمز)
-    private static final int COL_CHIP_TEXT = 0xFFAEB3BA; // متن خاکستری دکمه‌ها
+    /**
+     * رنگ نوشته‌ی دکمه‌ها (پشتشان نامرئی است). همه کم‌اشباع و با روشنایی متوسط‌اند تا نه چشم را بزنند
+     * و نه حواس را از سؤال پرت کنند، ولی هم روی صفحه‌ی سفید و هم تیره خوانا بمانند.
+     */
+    static final int[] TXT_COLORS = {
+            0xFF677A8E, // آبی‌خاکستری (پیش‌فرض)
+            0xFF5F8270, // سبز مریم‌گلی
+            0xFF8C7A5B, // شنی گرم
+            0xFF7C8085, // خاکستری خنثی
+            0xFFAEB3BA, // خاکستری روشن (برای صفحه‌ی تیره)
+    };
     private static final int COL_NEUTRAL = 0x00000000; // بی‌رنگ
     private static final int COL_MINI_SMALL = 0x00000000; // بی‌رنگ
-    private static final int COL_TEXT = COL_CHIP_TEXT; // خاکستری
-    private static final int COL_TEXT_DIM = COL_CHIP_TEXT; // خاکستری
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -326,6 +337,10 @@ public class SwitcherService extends Service {
             Set<String> launchable = launchablePackages(c);
             Set<String> home = homePackages(c);
             String ans = sp.getString(KEY_ANS, null);
+            // میانبر وب (PWA) داخل کروم اجرا می‌شود و سیستم آن را «کروم» گزارش می‌کند؛
+            // اگر PWA بوک‌یار مشخص باشد، هر جا کروم بود همان PWA حساب می‌شود.
+            String pwa = pwaPackage(c);
+            String topMapped = (pwa != null && isChrome(top)) ? pwa : top;
 
             List<Map.Entry<String, Long>> sorted = new ArrayList<>(last.entrySet());
             Collections.sort(sorted, (x, y) -> Long.compare(y.getValue(), x.getValue()));
@@ -333,16 +348,19 @@ public class SwitcherService extends Service {
             List<String> out = new ArrayList<>();
             for (Map.Entry<String, Long> en : sorted) {
                 String pkg = en.getKey();
+                if (pwa != null && isChrome(pkg)) pkg = pwa;
+                if (out.contains(pkg)) continue;
                 if (!switchable(c, pkg, launchable, home)) continue;
                 if (pkg.equals(ans)) continue;
                 if (auto && pkg.startsWith("com.adobe.")) continue;
-                if (!auto && pkg.equals(top)) continue;
+                if (!auto && pkg.equals(topMapped)) continue;
                 out.add(pkg);
                 if (out.size() >= max) break;
             }
 
             if (auto) {
                 String saved = sp.getString(KEY_AUTO_LAST, null);
+                if (pwa != null && isChrome(saved)) saved = pwa; // ذخیره‌ی قدیمی کروم = همان PWA
                 if (!out.isEmpty()) {
                     if (!out.get(0).equals(saved)) {
                         sp.edit().putString(KEY_AUTO_LAST, out.get(0)).apply();
@@ -420,6 +438,12 @@ public class SwitcherService extends Service {
     /** Intent باز کردن یک برنامه؛ اگر intent لانچر نداشت (مثل بعضی میانبرهای وب) آخرین صفحه‌ی دیده‌شده‌اش. */
     private static Intent launchIntent(Context c, String pkg) {
         Intent li = c.getPackageManager().getLaunchIntentForPackage(pkg);
+        if (li == null && isWebApk(pkg)) {
+            // میانبر وب بدون آیکون لانچر: لینک بوک‌یار را مستقیم به خود همان میانبر می‌دهیم
+            String url = c.getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_URL, DEFAULT_URL);
+            li = new Intent(Intent.ACTION_VIEW, Uri.parse(normalizeUrl(url)));
+            li.setPackage(pkg);
+        }
         if (li == null) {
             String cls = LAST_CLASS.get(pkg);
             if (cls != null) {
@@ -455,7 +479,8 @@ public class SwitcherService extends Service {
             PendingIntent pi = appPi(c, 1, pkg);
             if (pi != null) {
                 t.pi = pi;
-                t.label = "بوک‌یار (" + labelOf(c.getPackageManager(), pkg) + ")";
+                String lab = labelOf(c.getPackageManager(), pkg);
+                t.label = "بوک‌یار".equals(lab) ? lab : "بوک‌یار (" + lab + ")";
             }
         }
         if (t.pi == null) t.pi = launchPi(c, 1, KEY_EXAM);
@@ -507,6 +532,12 @@ public class SwitcherService extends Service {
     /** اجازه‌ی «نمایش روی برنامه‌های دیگر» (از اندروید ۶ باید کاربر دستی بدهد). */
     static boolean canOverlay(Context c) {
         return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(c);
+    }
+
+    /** رنگ انتخاب‌شده‌ی نوشته‌ی دکمه‌ها. */
+    private int chipText() {
+        int i = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(KEY_TXT, 0);
+        return TXT_COLORS[clamp(i, 0, TXT_COLORS.length - 1)];
     }
 
     private int dp(int v) {
@@ -714,7 +745,7 @@ public class SwitcherService extends Service {
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setPadding(dp(8), 0, dp(8), 0);
-        styleChip(t, color, COL_CHIP_TEXT, h * 0.38f, dp(10));
+        styleChip(t, color, chipText(), h * 0.38f, dp(10));
         if (pi != null) {
             t.setOnClickListener(v -> {
                 try {
@@ -730,6 +761,8 @@ public class SwitcherService extends Service {
 
     private void styleChip(TextView t, int bg, int fg, float textPx, float radius) {
         t.setTextColor(fg);
+        // هاله‌ی تیره‌ی خیلی کم‌رنگ: روی صفحه‌ی سفید نوشته را جدا می‌کند، روی صفحه‌ی تیره دیده نمی‌شود
+        t.setShadowLayer(dp(2), 0, 0, 0x59000000);
         t.setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx);
         t.setGravity(Gravity.CENTER);
         GradientDrawable g = new GradientDrawable();
@@ -756,7 +789,7 @@ public class SwitcherService extends Service {
         lp.x = pos[0];
         lp.y = pos[1];
         // کوچک‌شده کم‌رنگ‌تر است تا حواس را پرت نکند
-        lp.alpha = mini ? 0.55f : 0.93f;
+        lp.alpha = mini ? 0.55f : 0.85f;
         return lp;
     }
 
@@ -774,7 +807,7 @@ public class SwitcherService extends Service {
         miniBtn.setLayoutParams(mlp);
         miniBtn.setText(m ? "⇄" : "–");
         // پشت دکمه نامرئی است و فقط نوشته‌ی خاکستری دیده می‌شود (هم «–» هم «⇄»)
-        styleChip(miniBtn, m ? COL_MINI_SMALL : COL_NEUTRAL, m ? COL_TEXT_DIM : COL_TEXT,
+        styleChip(miniBtn, m ? COL_MINI_SMALL : COL_NEUTRAL, chipText(),
                 mp * (m ? 0.48f : 0.5f), m ? mp / 2f : dp(10));
 
         WindowManager.LayoutParams lp = overlayParams(m);
@@ -805,6 +838,119 @@ public class SwitcherService extends Service {
 
     // ---------- باز کردن برنامه ----------
 
+    // ---------- میانبر وب (PWA / WebAPK) ----------
+
+    private static String pwaCacheKey = null;
+    private static String pwaCacheVal = null;
+    private static long pwaCacheAt = 0;
+
+    static void resetPwaCache() {
+        pwaCacheKey = null;
+    }
+
+    static boolean isInstalled(Context c, String pkg) {
+        try {
+            c.getPackageManager().getApplicationInfo(pkg, 0);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** همه‌ی میانبرهای وبِ نصب‌شده از کروم (هر کدام یک بسته‌ی org.chromium.webapk.*). */
+    static List<String> webApks(Context c) {
+        List<String> out = new ArrayList<>();
+        try {
+            for (ApplicationInfo ai : c.getPackageManager().getInstalledApplications(0)) {
+                if (isWebApk(ai.packageName)) out.add(ai.packageName);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /** آیا نشانی‌هایی که خود میانبر وب در خودش دارد (آدرس شروع، دامنه، مانیفست) با میزبان و پورت لینک بوک‌یار یکی است؟ */
+    private static boolean webApkMatches(Context c, String pkg, String host, int port) {
+        try {
+            ApplicationInfo ai = c.getPackageManager().getApplicationInfo(pkg, PackageManager.GET_META_DATA);
+            if (ai.metaData == null) return false;
+            for (String k : ai.metaData.keySet()) {
+                Object v = ai.metaData.get(k);
+                if (v instanceof String && ((String) v).startsWith("http")) {
+                    Uri u = Uri.parse((String) v);
+                    if (host.equalsIgnoreCase(u.getHost()) && u.getPort() == port) return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private static String autoPwa(Context c, String url) {
+        Uri u = Uri.parse(normalizeUrl(url));
+        String host = u.getHost();
+        if (host == null) return null;
+        String found = null;
+        for (String pkg : webApks(c)) {
+            if (webApkMatches(c, pkg, host, u.getPort())) {
+                if (found != null) return null; // چند میانبر هم‌آدرس‌اند؛ کاربر باید دستی انتخاب کند
+                found = pkg;
+            }
+        }
+        return found;
+    }
+
+    /**
+     * میانبر وب (PWA) بوک‌یار: انتخاب دستی کاربر، وگرنه تنها میانبر وبی که آدرسش با لینک بوک‌یار یکی است.
+     * اگر کاربر «هیچ» را انتخاب کرده یا چیزی پیدا نشود null برمی‌گرداند (یعنی خود کروم).
+     */
+    static String pwaPackage(Context c) {
+        SharedPreferences sp = c.getSharedPreferences(PREFS, MODE_PRIVATE);
+        String chosen = sp.getString(KEY_PWA, null);
+        String url = sp.getString(KEY_URL, DEFAULT_URL);
+        long now = System.currentTimeMillis();
+        String ck = chosen + "|" + url;
+        if (ck.equals(pwaCacheKey) && now - pwaCacheAt < 20000) return pwaCacheVal;
+        String res;
+        if ("none".equals(chosen)) {
+            res = null;
+        } else if (chosen != null && isInstalled(c, chosen)) {
+            res = chosen;
+        } else {
+            res = autoPwa(c, url);
+        }
+        pwaCacheKey = ck;
+        pwaCacheVal = res;
+        pwaCacheAt = now;
+        return res;
+    }
+
+    /** برای عیب‌یابی: آخرین صفحه‌هایی که سیستم جلو آورده (بسته + نام صفحه)، جدیدترین اول. */
+    static List<String> recentForeground(Context c, int max) {
+        List<String> out = new ArrayList<>();
+        if (!hasUsageAccess(c)) return out;
+        try {
+            UsageStatsManager um = (UsageStatsManager) c.getSystemService("usagestats");
+            if (um == null) return out;
+            long now = System.currentTimeMillis();
+            UsageEvents ev = um.queryEvents(now - 30L * 60 * 1000, now);
+            if (ev == null) return out;
+            List<String> all = new ArrayList<>();
+            UsageEvents.Event e = new UsageEvents.Event();
+            while (ev.hasNextEvent()) {
+                ev.getNextEvent(e);
+                if (e.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                    String cls = e.getClassName();
+                    String shortCls = cls == null ? "" : cls.substring(cls.lastIndexOf('.') + 1);
+                    all.add(e.getPackageName() + "  ›  " + shortCls);
+                }
+            }
+            for (int i = all.size() - 1; i >= 0 && out.size() < max; i--) out.add(all.get(i));
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
     static boolean isChrome(String pkg) {
         return pkg != null && (pkg.equals("com.android.chrome") || pkg.startsWith("com.chrome."));
     }
@@ -828,6 +974,10 @@ public class SwitcherService extends Service {
     private static PendingIntent launchPi(Context c, int req, String key) {
         SharedPreferences sp = c.getSharedPreferences(PREFS, MODE_PRIVATE);
         String pkg = sp.getString(key, null);
+        if (KEY_EXAM.equals(key) && isChrome(pkg)) {
+            String pwa = pwaPackage(c); // به‌جای کروم، میانبر وب بوک‌یار
+            if (pwa != null) pkg = pwa;
+        }
         Intent li = null;
         if (pkg != null) {
             if (KEY_EXAM.equals(key) && isChrome(pkg) && sp.getBoolean(KEY_LINK, false)) {
@@ -836,7 +986,7 @@ public class SwitcherService extends Service {
                 li.setPackage(pkg);
                 li.putExtra(EXTRA_REUSE_TAB, true);
             } else {
-                li = c.getPackageManager().getLaunchIntentForPackage(pkg);
+                li = launchIntent(c, pkg);
             }
         }
         if (li == null) {
