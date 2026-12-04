@@ -101,14 +101,14 @@ public class SwitcherService extends Service {
     private List<String> lastApps = null;
 
     // رنگ‌های ملایم و کم‌نور تا توی چشم نزنند
-    private static final int COL_BAR = 0xB31E232A;
+    private static final int COL_BAR = 0x00000000; // پشت دکمه‌ها نامرئی
     private static final int COL_EXAM = 0x00000000; // بی‌رنگ
     private static final int COL_ANS = 0x00000000;  // بی‌رنگ (بدون قرمز)
     private static final int COL_CHIP_TEXT = 0xFFAEB3BA; // متن خاکستری دکمه‌ها
-    private static final int COL_NEUTRAL = 0xFF4A5560;
-    private static final int COL_MINI_SMALL = 0xFF3C4650;
-    private static final int COL_TEXT = 0xFFE8EAED;
-    private static final int COL_TEXT_DIM = 0xFFC3C8CF;
+    private static final int COL_NEUTRAL = 0x00000000; // بی‌رنگ
+    private static final int COL_MINI_SMALL = 0x00000000; // بی‌رنگ
+    private static final int COL_TEXT = COL_CHIP_TEXT; // خاکستری
+    private static final int COL_TEXT_DIM = COL_CHIP_TEXT; // خاکستری
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -773,6 +773,7 @@ public class SwitcherService extends Service {
         mlp.setMargins(m ? 0 : dp(3), 0, m ? 0 : dp(3), 0);
         miniBtn.setLayoutParams(mlp);
         miniBtn.setText(m ? "⇄" : "–");
+        // پشت دکمه نامرئی است و فقط نوشته‌ی خاکستری دیده می‌شود (هم «–» هم «⇄»)
         styleChip(miniBtn, m ? COL_MINI_SMALL : COL_NEUTRAL, m ? COL_TEXT_DIM : COL_TEXT,
                 mp * (m ? 0.48f : 0.5f), m ? mp / 2f : dp(10));
 
